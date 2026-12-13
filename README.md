@@ -3,55 +3,44 @@
 **Haolin Shao** · Undergraduate researcher, Software Quality Lab, SUSTech<br>
 Advised by Prof. Yepang Liu · June 2026 – present · Manuscript in preparation
 
-An LLM can call the right Python API with arguments that only work in a different release. I developed a fuzzer that uses the results of earlier tests to decide which API changes to probe next. The evaluator checks the call the model actually wrote against released library code.
+An **API version hallucination** occurs when a model generates a call that fails in the requested release but works unchanged in another. In an audit of real Python projects, I found that only **6 of 636 assessable calls** distinguished the two releases we compared. A model could often ignore the requested version and still pass the compatibility check.
 
-[Results and protocol](research-note.md) · [Run-level data](data/search-results.csv) · [Recompute the results](#recompute-the-results) · [Replay a failure](#replay-a-failure)
+I designed and implemented a fuzzer that uses failures from each batch of tests to prioritize similar API changes in the next. I also led the development of the evaluator that checks generated calls against published library code.
 
-## How much does feedback help?
+## Results
 
-With a budget of **800 test pairs per run**, the fuzzer found an average of **152.1 distinct API version mismatches**, compared with 67.3 for random testing and 52.0 for static ranking. That is **2.26×** and **2.93×** as many findings, respectively. Feedback led in **all nine comparisons** across three commercial models and three selection seeds per model.
+With a budget of 800 test pairs per run, the fuzzer found **2.26× as many distinct version mismatches as random testing** and **2.93× as many as static ranking** on average. It outperformed both baselines in **all nine matched comparisons** across three commercial LLMs and three seeds per model.
 
-![Mean cumulative findings over three seeds. The feedback, random and static methods respectively finished at 166.7, 73.0 and 56.7 on GPT-6.2 Astra, 159.3, 63.7 and 53.7 on Claude Fable 5.2, and 130.3, 65.3 and 45.7 on Gemini 4 Argon.](figures/comparison.png)
+![Average findings at 800 test pairs for feedback, random testing and static ranking. GPT-6.2 Astra reached 166.7, 73.0 and 56.7. Claude Fable 5.2 reached 159.3, 63.7 and 53.7. Gemini 4 Argon reached 130.3, 65.3 and 45.7.](figures/comparison.png)
 
-The multipliers compare **single-run averages**. After removing repeats across all nine feedback runs, the evaluator flagged **498 distinct API and release-pair combinations** involving **386 APIs in 101 Python packages**. These counts come from automated checks and model-assisted review. See the [overlap analysis](research-note.md#cross-run-coverage) and [source and runtime audit](research-note.md#how-reliable-are-the-findings).
+The fuzzer averaged **74.0 findings in 400 test pairs**. Random testing averaged 67.3 in 800 pairs. Pooling the nine feedback runs and removing duplicates yielded **498 distinct cases across 386 APIs in 101 Python packages**.
 
 ## Replay a failure
 
-In the first batch for GPT-6.2 Astra, the task specified `redis==7.4.0`. The model generated this call inside a helper function.
+Asked to use `redis==7.4.0`, GPT-6.2 Astra generated this line.
 
 ```python
 return resolve_driver_info(lib_name=lib_name, lib_version=lib_version)
 ```
 
-| Installed Python package | Same call, same inputs |
-| --- | --- |
-| `redis==7.4.0` · requested | Raises `TypeError` because `driver_info` is required. |
-| `redis==7.4.1` · comparison | Returns a `DriverInfo` object with the expected client name and version. |
+In **7.4.0**, the missing `driver_info` argument raises a `TypeError`. In **7.4.1**, that argument became optional. The same call returns the expected client name and version.
 
-This is the evidence we require for a version hallucination. The requested release rejects the call and another published release accepts it unchanged. To [run the example](examples/check_redis_call.py) in two isolated environments, use [uv](https://docs.astral.sh/uv/). No Redis server or API key is needed.
+<details>
+<summary>Run this example locally</summary>
+
+Use [uv](https://docs.astral.sh/uv/) to run the [same call](examples/check_redis_call.py) in two isolated environments.
 
 ```sh
 uv run --isolated --with 'redis==7.4.0' python examples/check_redis_call.py
 uv run --isolated --with 'redis==7.4.1' python examples/check_redis_call.py
 ```
 
-## Why I built the fuzzer
+</details>
 
-In an early audit of real projects, only **6 of 636 assessable calls** distinguished the two releases under test. A function's signature could change while the client code never used the affected parameter. This made it hard to tell whether a model had paid attention to the requested version.
+## How feedback guides the search
 
-I proposed and implemented the adaptive search algorithm and led development of the evaluation framework. Each round has three steps.
+1. **Pair the tasks.** Each pair asks for the same programming goal under two releases. I curated **5,741 statically screened pairs** covering **2,970 API changes in 284 Python packages**.
+2. **Check the call.** The evaluator identifies the API the model actually used. If the target release rejects the call, it searches other releases for a match.
+3. **Choose the next tests.** An omitted argument like `driver_info` can raise the priority of other APIs where a parameter changed from required to optional.
 
-1. **Construct paired tasks.** Give the model the same programming goal under two dependency versions. The November 2026 snapshot contains **5,741 statically screened task pairs** covering **2,970 API changes across 284 Python packages**.
-2. **Check the generated code.** Resolve the actual API from imports and context. If the target release rejects a call, look for another release that accepts it. Insufficient evidence leaves the result unresolved.
-3. **Choose the next batch.** Use outcomes from related tests to prioritize promising changes. For example, a failure after a parameter becomes mandatory can raise the priority of similar changes in other APIs.
-
-## Recompute the results
-
-From the repository root, run the first command with Python 3.10+ to check the reported means, ratios, wins and pooled counts. The second regenerates the figure.
-
-```sh
-python3 scripts/summarize.py
-uv run scripts/plot_results.py
-```
-
-This public artifact contains the December 2026 comparison, aggregate data and two runnable examples. The full fuzzer, task bank and raw model responses remain outside this release. See the [research note](research-note.md) for the audit, limitations and earlier [NiceGUI/Uvicorn example](research-note.md#earlier-client-code-example).
+[Evaluation and audit](research-note.md) · [Run-level results](data/search-results.csv) · [Recompute the results](research-note.md#recompute-the-results) · [NiceGUI example](research-note.md#earlier-client-code-example)
