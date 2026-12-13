@@ -1,0 +1,13 @@
+seed,strategy,budget,findings,unresolved_actions
+1,without_mechanism_feedback,800,115,268
+2,without_mechanism_feedback,800,105,289
+3,without_mechanism_feedback,800,87,270
+1,without_api_relation_feedback,800,146,253
+2,without_api_relation_feedback,800,115,289
+3,without_api_relation_feedback,800,176,242
+1,without_local_feedback,800,174,256
+2,without_local_feedback,800,159,288
+3,without_local_feedback,800,177,244
+1,without_resolvability,800,180,340
+2,without_resolvability,800,140,371
+3,without_resolvability,800,167,334
