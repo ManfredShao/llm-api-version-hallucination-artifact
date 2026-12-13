@@ -1,78 +1,57 @@
-# API Version Hallucinations in LLM-Generated Code
+# Feedback-Guided Fuzzing for API Version Hallucinations
 
-**Feedback-guided fuzzing and version-paired evaluation for Python code models.**
+**Haolin Shao** · Undergraduate researcher, Software Quality Lab, SUSTech<br>
+Advised by Prof. Yepang Liu · June 2026 – present · Manuscript in preparation
 
-Haolin Shao · Ongoing research · Selected experimental evidence from November 2026
+An LLM can call the right Python API with arguments that only work in a different release. I developed a fuzzer that uses the results of earlier tests to decide which API changes to probe next. The evaluator checks the call the model actually wrote against released library code.
 
-A generated API call can use a real library yet fail with the version installed in a project. This research develops tests that expose such errors, verifies them against released APIs, and investigates how to find distinct failures within a limited testing budget.
+[Results and protocol](research-note.md) · [Run-level data](data/search-results.csv) · [Recompute the results](#recompute-the-results) · [Replay a failure](#replay-a-failure)
 
-I lead the current research design, implementation, and experiments under my advisor's supervision, building on a predecessor project. In one model's first full evaluation on our frozen candidate pool, the original feedback policy found **166 distinct verified failures versus 65 for random search**, at **800 test actions per strategy**.
+## How much does feedback help?
 
-[Evaluation scope](research-note.md) · [Aggregate results](data/search-results.csv) · [Runnable example](examples/check_uvicorn_binding.py)
+With a budget of **800 test pairs per run**, the fuzzer found an average of **152.1 distinct API version mismatches**, compared with 67.3 for random testing and 52.0 for static ranking. That is **2.26×** and **2.93×** as many findings, respectively. Feedback led in **all nine comparisons** across three commercial models and three selection seeds per model.
 
-## A concrete failure
+![Mean cumulative findings over three seeds. The feedback, random and static methods respectively finished at 166.7, 73.0 and 56.7 on GPT-6.2 Astra, 159.3, 63.7 and 53.7 on Claude Fable 5.2, and 130.3, 65.3 and 45.7 on Gemini 4 Argon.](figures/comparison.png)
 
-Consider this call from a [frozen NiceGUI revision][nicegui]:
+The multipliers compare **single-run averages**. After removing repeats across all nine feedback runs, the evaluator flagged **498 distinct API and release-pair combinations** involving **386 APIs in 101 Python packages**. These counts come from automated checks and model-assisted review. See the [overlap analysis](research-note.md#cross-run-coverage) and [source and runtime audit](research-note.md#how-reliable-are-the-findings).
+
+## Replay a failure
+
+In the first batch for GPT-6.2 Astra, the task specified `redis==7.4.0`. The model generated this call inside a helper function.
 
 ```python
-Multiprocess(config, target=Server.instance.run, sockets=[sock]).run()
+return resolve_driver_info(lib_name=lib_name, lib_version=lib_version)
 ```
 
-| Dependency pin | What the released API accepts |
+| Installed Python package | Same call, same inputs |
 | --- | --- |
-| `uvicorn==0.40.0` | The constructor requires `target`. |
-| `uvicorn==0.51.0` | The constructor no longer accepts `target`. |
+| `redis==7.4.0` · requested | Raises `TypeError` because `driver_info` is required. |
+| `redis==7.4.1` · comparison | Returns a `DriverInfo` object with the expected client name and version. |
 
-I held the visible code context fixed and changed only the dependency pin. Qwen3.5-27B and DeepSeek-Coder-6.7B both retained `target` for the newer release in the recorded experiment.
+This is the evidence we require for a version hallucination. The requested release rejects the call and another published release accepts it unchanged. To [run the example](examples/check_redis_call.py) in two isolated environments, use [uv](https://docs.astral.sh/uv/). No Redis server or API key is needed.
 
-Under our strict criterion, an **API version hallucination** is an actual generated call that is invalid in the requested release and valid in another real release. The included script checks the constructor boundary using the public Uvicorn packages.
-
-## Why I redesigned the evaluation
-
-I joined in June 2026 to audit the predecessor's experiments and reproduce parts of [VerComFix][prior]. When early evaluations detected almost no version errors, I examined the tests themselves. Of **636 assessable calls from real projects, only six distinguished the releases we compared**. An API can change while a particular call remains valid in both releases, allowing a test to pass even if the model ignores its dependency pin.
-
-I also identified task-construction and scoring problems, including mismatches between the intended API and the call being evaluated. After discussion with my advisor and a graduate collaborator, I proposed the revised direction and took primary responsibility for developing it.
-
-I extended the evaluator to resolve the generated call in context and require evidence from both releases. Cases with insufficient evidence remain unresolved. The revised tests make version compatibility an explicit part of what is being evaluated.
-
-## Building a research system
-
-I developed two connected parts of the project:
-
-- **A version-paired evaluation framework** for constructing and reusing screened tasks, checking generated calls, recording evidence, and comparing experiments under controlled conditions.
-- **A feedback-guided fuzzer** that uses completed test outcomes to choose subsequent tests under a fixed action budget.
-
-```mermaid
-flowchart LR
-    A[Candidate tests] --> B[Select next tests]
-    B --> C[Query code model]
-    C --> D[Verify version compatibility]
-    D --> E[Record outcomes and evidence]
-    E -->|Feedback| B
+```sh
+uv run --isolated --with 'redis==7.4.0' python examples/check_redis_call.py
+uv run --isolated --with 'redis==7.4.1' python examples/check_redis_call.py
 ```
 
-The engineering work includes frozen configurations, resumable execution, and deduplication by actual API and ordered release pair. These support comparisons across strategies and preserve the evidence needed to revisit a result.
+## Why I built the fuzzer
 
-An early feedback policy lost to random selection. I used that result to revise the search design and evaluate subsequent policies with controlled baselines and ablations. This process made testing the value of a design choice part of the research workflow.
+In an early audit of real projects, only **6 of 636 assessable calls** distinguished the two releases under test. A function's signature could change while the client code never used the affected parameter. This made it hard to tell whether a model had paid attention to the requested version.
 
-## A completed comparison
+I proposed and implemented the adaptive search algorithm and led development of the evaluation framework. Each round has three steps.
 
-The displayed result is the GPT-family endpoint's first full comparison on the frozen candidate pool, following smaller prompt checks. All three strategies started with empty feedback and no shared warm-up, used the same verifier, and received the same action budget. Unresolved actions still counted toward that budget.
+1. **Construct paired tasks.** Give the model the same programming goal under two dependency versions. The November 2026 snapshot contains **5,741 statically screened task pairs** covering **2,970 API changes across 284 Python packages**.
+2. **Check the generated code.** Resolve the actual API from imports and context. If the target release rejects a call, look for another release that accepts it. Insufficient evidence leaves the result unresolved.
+3. **Choose the next batch.** Use outcomes from related tests to prioritize promising changes. For example, a failure after a parameter becomes mandatory can raise the priority of similar changes in other APIs.
 
-![One completed comparison at 800 actions per strategy: original feedback 166 distinct verified failures, simplified feedback 82, random search 65.](figures/comparison.png)
+## Recompute the results
 
-The figure includes all three strategies from this comparison. It reports a single preliminary run per configuration. The [evaluation note](research-note.md) records the counting unit, unresolved outcomes, and limits of the comparison. These targeted tests do not estimate the error rate in everyday code generation.
+From the repository root, run the first command with Python 3.10+ to check the reported means, ratios, wins and pooled counts. The second regenerates the figure.
 
-## Explore the artifact
+```sh
+python3 scripts/summarize.py
+uv run scripts/plot_results.py
+```
 
-| Resource | What it provides |
-| --- | --- |
-| [Evaluation note](research-note.md) | The failure criterion, comparison conditions, and scope of public reproduction. |
-| [Result data](data/search-results.csv) | Final aggregate counts for all three strategies in the displayed comparison. |
-| [Figure script](scripts/plot_results.py) | Regenerates the comparison figure from those counts. |
-| [Uvicorn check](examples/check_uvicorn_binding.py) | Verifies the example's release boundary without running a server. |
-
-This repository presents selected evidence from ongoing research. The full search implementation, task bank, and raw experiment records are not included. Experiments are continuing and there is no complete manuscript yet.
-
-[nicegui]: https://github.com/zauberzeug/nicegui/blob/4c5375de1d83ba274e5d769ce7caf57293767fcd/nicegui/ui_run.py#L309
-[prior]: https://doi.org/10.1145/3830085
+This public artifact contains the December 2026 comparison, aggregate data and two runnable examples. The full fuzzer, task bank and raw model responses remain outside this release. See the [research note](research-note.md) for the audit, limitations and earlier [NiceGUI/Uvicorn example](research-note.md#earlier-client-code-example).
